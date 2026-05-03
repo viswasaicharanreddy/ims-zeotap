@@ -1,0 +1,124 @@
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: mongodb-pvc
+  namespace: ims
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 50Gi
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: mongo
+  namespace: ims
+spec:
+  serviceName: mongo
+  replicas: 1
+  selector:
+    matchLabels:
+      app: mongo
+  template:
+    metadata:
+      labels:
+        app: mongo
+    spec:
+      containers:
+      - name: mongo
+        image: mongo:7-alpine
+        ports:
+        - containerPort: 27017
+          name: mongo
+        env:
+        - name: MONGO_INITDB_ROOT_USERNAME
+          value: admin
+        - name: MONGO_INITDB_ROOT_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: ims-secrets
+              key: PG_PASSWORD  # Reuse same password for simplicity
+        resources:
+          requests:
+            cpu: 500m
+            memory: 512Mi
+          limits:
+            cpu: 1000m
+            memory: 1Gi
+        volumeMounts:
+        - name: mongo-storage
+          mountPath: /data/db
+        - name: mongo-init
+          mountPath: /docker-entrypoint-initdb.d
+          readOnly: true
+        livenessProbe:
+          exec:
+            command:
+            - mongosh
+            - --eval
+            - db.adminCommand('ping')
+          initialDelaySeconds: 30
+          periodSeconds: 10
+        readinessProbe:
+          exec:
+            command:
+            - mongosh
+            - --eval
+            - db.adminCommand('ping')
+          initialDelaySeconds: 5
+          periodSeconds: 5
+      volumes:
+      - name: mongo-init
+        configMap:
+          name: mongo-init-script
+  volumeClaimTemplates:
+  - metadata:
+      name: mongo-storage
+    spec:
+      accessModes: [ "ReadWriteOnce" ]
+      resources:
+        requests:
+          storage: 50Gi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: mongo
+  namespace: ims
+spec:
+  clusterIP: None
+  ports:
+  - port: 27017
+    targetPort: 27017
+  selector:
+    app: mongo
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: mongo-init-script
+  namespace: ims
+data:
+  init.js: |
+    db.createUser({
+      user: 'ims',
+      pwd: 'ims_password',
+      roles: ['readWrite']
+    });
+    
+    db = db.getSiblingDB('ims_signals');
+    
+    db.createUser({
+      user: 'ims',
+      pwd: 'ims_password',
+      roles: ['readWrite']
+    });
+    
+    db.signals.createIndex({ timestamp: 1 }, { expireAfterSeconds: 2592000 });
+    db.signals.createIndex({ componentId: 1, timestamp: -1 });
+    db.signals.createIndex({ workItemId: 1 });
+    
+    db.audit_logs.createIndex({ timestamp: 1 }, { expireAfterSeconds: 7776000 });
+    db.audit_logs.createIndex({ userId: 1, timestamp: -1 });
